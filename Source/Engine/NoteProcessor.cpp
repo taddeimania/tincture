@@ -155,6 +155,13 @@ void NoteProcessor::mapEvent (const MidiEvent& e, int transpose, int key, int sc
         }
         if (m.count == 0) m.target = -1;
     }
+    else if (isAllNotesOff (e))
+    {
+        // Host panic: end everything the router has counted at this point, then
+        // let the CC through so the voices clear too.
+        resetRouting (e.offset, e.channel(), toVoices, toHost);
+        toVoices.add (e);
+    }
     else if (e.isPolyAftertouch())
     {
         const Mapping& m = map[src][e.note()];
@@ -166,6 +173,15 @@ void NoteProcessor::mapEvent (const MidiEvent& e, int transpose, int key, int sc
         }
     }
     else toVoices.add (e);
+}
+
+void NoteProcessor::resetRouting (int offset, int channel, MidiBuffer& toVoices, MidiBuffer& toHost) noexcept
+{
+    for (int p = 0; p < 128; ++p)
+        if (voiceCount[p] > 0) { toVoices.add (MidiEvent::noteOff (offset, p, 64, channel)); voiceCount[p] = 0; }
+    releaseHost (hostCount, offset, toHost);
+    releaseHost (clipHostCount, offset, toHost);
+    for (auto& s : map) for (auto& m : s) m = Mapping();
 }
 
 void NoteProcessor::allNotesOff (int offset, MidiBuffer& toVoices, MidiBuffer& toHost) noexcept
@@ -324,6 +340,19 @@ void NoteProcessor::process (const MidiEvent* in, int numIn, int numSamples, con
             playable.add (e);
         }
         else if (arpOn && e.isCC() && e.ccNumber() == 64) arpIn.add (e);    // sustain drives LATCH
+        else if (isAllNotesOff (e))
+        {
+            // Host panic: every key held so far counts as released here.
+            for (int k = 0; k < 128; ++k)
+            {
+                const Consumed c = consumed[k];
+                consumed[k] = kNone;
+                if (c == kClipTrigger && clipBank.clips[(size_t) (k % 12)].settings.noteGate) clip.stopKey (k, beat);
+                else if (c == kClipKeys && clipBank.clips[(size_t) kbSlot (clipBank)].settings.noteGate) clip.stopKey (k, beat);
+                else if (c == kPlay && clip.isRecording()) clip.recordNoteOff (k, 0, beat, clipBank, bpm);
+            }
+            playable.add (e);       // on to the ARP and the router, in order with the notes
+        }
         else playable.add (e);
     }
 
@@ -347,6 +376,15 @@ void NoteProcessor::process (const MidiEvent* in, int numIn, int numSamples, con
             const double beat = clk.beatAt (e.offset);
             if (e.status == kArpLaunchStatus) { arp.launch (e.data1, beat, arpBank); continue; }
             if (e.isCC() && e.ccNumber() == 64 && e.source == MidiEvent::kInput) { arp.setSustain (e.ccValue() >= 64, arpBank); continue; }
+            if (isAllNotesOff (e))
+            {
+                // Steps already due go out first; then the ARP drops held and latched notes.
+                arp.emit (clk, arpOut);
+                arp.reset();
+                for (auto& r : arpRoute) for (auto& x : r) x = -1;
+                direct.add (e);
+                continue;
+            }
             const int src = std::min<int> (e.source, 2);
             if (e.isNoteOn())
             {

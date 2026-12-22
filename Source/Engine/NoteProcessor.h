@@ -13,6 +13,15 @@
 // pitch: a pitch already sounding gets a note-off before a new note-on, and a
 // pitch's note-off is sent only when its last holder ends.
 //
+// All Notes Off (CC 123) and All Sound Off (CC 120) from the host, on any
+// channel, reset the router at their position in the block (hosts send them
+// on Stop, seek and loop jumps, usually without the held notes' note-offs):
+// held keys count as released (gated clips stop, a recording take ends the
+// note), the ARP drops its held and latched notes (LATCH stays on for the
+// next keys), every counted pitch gets its note-off, and the counts clear.
+// The CC itself still reaches the voices. Playing clips keep running (a loop
+// jump must not stop them); the notes they were holding end.
+//
 // Threads: process() runs on the audio thread. post() (commands from the UI)
 // and drainRecorded() run on the message thread; telemetry() is read by the UI.
 #pragma once
@@ -113,6 +122,8 @@ private:
     struct Mapping { int16_t target = -1; uint8_t count = 0; };
 
     void mapEvent (const MidiEvent& e, int transpose, int key, int scale, bool hostOn, MidiBuffer& toVoices, MidiBuffer& toHost) noexcept;
+    void resetRouting (int offset, int channel, MidiBuffer& toVoices, MidiBuffer& toHost) noexcept;
+    static bool isAllNotesOff (const MidiEvent& e) noexcept { return e.isCC() && (e.ccNumber() == 123 || e.ccNumber() == 120); }
     void trackOn (uint8_t* counts, int pitch, int vel, int offset, int channel, uint8_t src, MidiBuffer& out) noexcept;
     void trackOff (uint8_t* counts, int pitch, int vel, int offset, int channel, uint8_t src, MidiBuffer& out) noexcept;
     void releaseHost (uint8_t* counts, int offset, MidiBuffer& toHost) noexcept;
